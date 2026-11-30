@@ -4,6 +4,9 @@ reused Harness must get a fresh budget per run."""
 
 from __future__ import annotations
 
+import sys
+import types
+
 import pytest
 
 from sre_harness import (
@@ -136,9 +139,9 @@ def test_anthropic_model_reuses_one_client(monkeypatch):
         def __init__(self):
             built.append(self)
 
-    import anthropic
-
-    monkeypatch.setattr(anthropic, "Anthropic", FakeAnthropic)
+    # `anthropic` is an optional extra that CI does not install; stand in a
+    # fake module so the test runs either way.
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=FakeAnthropic))
     m = AnthropicModel()
     assert m._get_client() is m._get_client()
     assert len(built) == 1
