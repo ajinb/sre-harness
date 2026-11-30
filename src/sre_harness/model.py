@@ -21,6 +21,14 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 
+class ActionParseError(ValueError):
+    """The model replied, but not with a usable action.
+
+    The harness turns this into an observation and lets the model try again
+    (spending a step), instead of letting one malformed reply end the run.
+    """
+
+
 @dataclass(frozen=True)
 class Action:
     """Either a tool call (tool set) or a final answer (final set)."""
@@ -70,11 +78,19 @@ class AnthropicModel:
         # Thinking counts against max_tokens on current models; leave headroom.
         self.max_tokens = max_tokens
         self.effort = effort
+        self._client: Any = None
+
+    def _get_client(self) -> Any:
+        # One client per model instance: building one per step threw away the
+        # HTTP connection pool on every turn of the loop.
+        if self._client is None:
+            from anthropic import Anthropic  # imported lazily
+
+            self._client = Anthropic()
+        return self._client
 
     def decide(self, context: str, tool_catalog: str) -> Action:
-        from anthropic import Anthropic  # imported lazily
-
-        client = Anthropic()
+        client = self._get_client()
         system = (
             "You are an SRE diagnostic agent. You may ONLY act by emitting a single "
             "JSON object and nothing else. To call a tool: "
@@ -99,12 +115,34 @@ class AnthropicModel:
 
 
 def parse_action(text: str) -> Action:
-    """Parse a model's JSON action, tolerating surrounding prose/fences."""
+    """Parse a model's JSON action, tolerating surrounding prose/fences.
+
+    Plain prose with no JSON object is taken as a final answer. Anything that
+    looks like an action but is not a valid one raises :class:`ActionParseError`.
+    """
 
     start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
+    if start == -1 or end < start:
+        body = text.strip().removeprefix("```json").removeprefix("```").lstrip()
+        if body.startswith("{"):
+            # A JSON action cut off mid-object (e.g. at max_tokens) is a failed
+            # action, not a final answer made of half a JSON document.
+            raise ActionParseError("reply looks like a truncated JSON action")
         return Action(final=text.strip())
-    obj = json.loads(text[start : end + 1])
-    if "final" in obj:
+    try:
+        obj = json.loads(text[start : end + 1])
+    except json.JSONDecodeError as e:
+        raise ActionParseError(f"reply is not valid JSON: {e.msg}") from e
+    if not isinstance(obj, dict):
+        raise ActionParseError(f"expected a JSON object, got {type(obj).__name__}")
+    if obj.get("final") is not None:
         return Action(final=str(obj["final"]))
-    return Action(tool=obj.get("tool"), args=obj.get("args") or {})
+    tool = obj.get("tool")
+    if not isinstance(tool, str) or not tool:
+        raise ActionParseError('action has neither "final" nor a "tool" name')
+    args = obj.get("args")
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise ActionParseError(f'"args" must be an object, got {type(args).__name__}')
+    return Action(tool=tool, args=args)
