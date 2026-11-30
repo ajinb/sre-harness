@@ -31,6 +31,8 @@ class Result:
     answer: str | None
     verifications: list[VerifierResult] = field(default_factory=list)
     stopped_reason: str = "completed"
+    #: Final answers the model gave, including ones that failed verification.
+    attempts: int = 0
 
     @property
     def verified(self) -> bool:
@@ -45,12 +47,18 @@ class Harness:
         guardrails: Guardrails,
         tracer: Tracer | None = None,
         verifiers: list[Verifier] | None = None,
+        max_verification_retries: int = 1,
     ) -> None:
+        if max_verification_retries < 0:
+            raise ValueError("max_verification_retries must be >= 0")
         self.model = model
         self.registry = registry
         self.guardrails = guardrails
         self.tracer = tracer or Tracer()
         self.verifiers = verifiers if verifiers is not None else default_verifiers()
+        #: How many times a final answer that fails verification is sent back
+        #: to the model with the failures. 0 returns the first answer as-is.
+        self.max_verification_retries = max_verification_retries
 
     def run(self, task: str) -> Result:
         memory = Memory(task=task)
@@ -60,12 +68,13 @@ class Harness:
         self.guardrails.reset()
         self.tracer.emit("run_start", task=task, allowed=sorted(self.guardrails.allowed_tools))
         call_id = 0
+        attempts = 0
 
         while True:
             budget = self.guardrails.check_budget()
             if not budget.allowed:
                 self.tracer.emit("stop", reason=budget.reason)
-                return Result(answer=None, stopped_reason=budget.reason)
+                return Result(answer=None, stopped_reason=budget.reason, attempts=attempts)
 
             try:
                 action = self.model.decide(memory.render(), catalog)
@@ -81,10 +90,30 @@ class Harness:
 
             if action.is_final:
                 self.tracer.emit("final", answer=action.final)
+                attempts += 1
                 results = run_verifiers(self.verifiers, self.tracer, action.final or "")
                 for r in results:
                     self.tracer.emit("verify", name=r.name, passed=r.passed, detail=r.detail)
-                return Result(answer=action.final, verifications=results)
+                failed = [r for r in results if not r.passed]
+                if (
+                    failed
+                    and attempts <= self.max_verification_retries
+                    and all(r.retryable for r in failed)
+                ):
+                    # The verification loop: tell the model why its answer was
+                    # rejected and let it gather what is missing. Costs a step,
+                    # so a model that keeps answering badly still runs out.
+                    self.guardrails.record_step()
+                    self.tracer.emit(
+                        "verify_retry", attempt=attempts, failed=[r.name for r in failed]
+                    )
+                    reasons = "; ".join(f"{r.name}: {r.detail}" for r in failed)
+                    memory.add_observation(
+                        f"your answer was rejected by verification ({reasons}). "
+                        "Gather the missing evidence with the tools, then answer again."
+                    )
+                    continue
+                return Result(answer=action.final, verifications=results, attempts=attempts)
 
             self.guardrails.record_step()
             call_id += 1

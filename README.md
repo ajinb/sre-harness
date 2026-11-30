@@ -15,7 +15,7 @@ It runs **offline with no API key**: a deterministic `FakeModel` drives a realis
 | **Tool orchestration** | [`tools.py`](src/sre_harness/tools.py) | A registry the agent selects from. Each tool declares `mutating` — the one flag the guardrails key off of. |
 | **Guardrails** | [`guardrails.py`](src/sre_harness/guardrails.py) | Step budget · tool allowlist · approval gate for mutating actions. Read-only runs free; writes need a human/policy yes. |
 | **Context & memory** | [`memory.py`](src/sre_harness/memory.py) | Working memory with compaction — caps what's fed back to the model so a long investigation doesn't blow the window. |
-| **Verification** | [`verification.py`](src/sre_harness/verification.py) | Checks the answer against the trace before returning: evidence was gathered, no unapproved mutations ran. |
+| **Verification** | [`verification.py`](src/sre_harness/verification.py) | Checks the answer against the trace before returning: evidence was gathered, no unapproved mutations ran. A rejected answer goes back to the model with the reasons for another attempt (`max_verification_retries`, default 1; each retry costs a step), unless the failure is one no new answer can fix. |
 | **Observability** | [`observability.py`](src/sre_harness/observability.py) | Every decision emits a structured JSON-line event. The trace *is* the audit log. |
 
 The loop that ties them together is [`harness.py`](src/sre_harness/harness.py).
