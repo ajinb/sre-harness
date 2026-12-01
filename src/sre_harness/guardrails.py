@@ -62,3 +62,7 @@ class Guardrails:
 
     def record_step(self) -> None:
         self.steps_used += 1
+
+    def reset(self) -> None:
+        """Start a fresh step budget. Called by the harness at the start of each run."""
+        self.steps_used = 0
