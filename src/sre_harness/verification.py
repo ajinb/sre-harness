@@ -9,8 +9,10 @@ the trace. A verifier is a small predicate that knows one thing about what a
 - no_unapproved_mutation: the trace must not contain any executed mutating
   tool that lacked an approval (defense in depth behind the guardrail).
 
-Failed verifiers are returned to the loop, which can feed them back to the
-model for another attempt, or surface them to the operator.
+Failed verifiers are fed back to the model for another attempt (up to
+``Harness.max_verification_retries``), then surfaced to the operator. A result
+marked ``retryable=False`` describes something another attempt cannot undo —
+an unapproved mutation already ran — so the loop stops instead of retrying.
 """
 
 from __future__ import annotations
@@ -26,6 +28,8 @@ class VerifierResult:
     name: str
     passed: bool
     detail: str
+    #: False when no further model attempt could make this pass.
+    retryable: bool = True
 
 
 Verifier = Callable[[Tracer, str], VerifierResult]
@@ -62,6 +66,7 @@ def no_unapproved_mutation(tracer: Tracer, answer: str) -> VerifierResult:
         "no_unapproved_mutation",
         not bad,
         "no unapproved mutations executed" if not bad else f"{len(bad)} unapproved mutation(s)",
+        retryable=False,  # it already happened; a new answer cannot undo it
     )
 
 
